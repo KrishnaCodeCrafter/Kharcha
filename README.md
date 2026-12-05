@@ -71,6 +71,39 @@ npm run e2e          # starts backend + frontend automatically
 
 Optional: `uv run --project backend pre-commit install` to run formatters on commit.
 
+## Database conventions (Task 2)
+
+| Topic | Decision |
+|---|---|
+| Primary keys | UUIDv4, generated **client-side** (`uuid.uuid4`); `gen_random_uuid()` server default for raw SQL. UUIDs are the public identifiers. |
+| Timestamps | `timestamptz`, stored in **UTC**; connections are pinned to `timezone=UTC`. Never use naive datetimes. Convert to the user's timezone only at the edges. |
+| Money | **Integer minor units** (`BigInteger`) + ISO 4217 `currency` (`String(3)`); exponent per currency (JPY 0, INR/USD 2, KWD 3). Use `app/core/money.py`; floats raise `TypeError`; no silent rounding. Column types: `app/db/types.py`. |
+| Transactions | The **service layer** owns commit/rollback; repositories never commit. Financial writes (Task 10) run in a single DB transaction. `get_db` yields one session per request and rolls back on error. |
+| Constraint names | Naming convention in `app/db/base.py`. Name every `CheckConstraint` explicitly. |
+| Mixins | `UUIDPrimaryKeyMixin`, `TimestampMixin`, `SoftDeleteMixin`, `UserOwnedMixin` (needs the `users` table from Task 3). |
+
+### Migrations (Alembic)
+
+```bash
+cd backend
+uv run alembic revision --autogenerate -m "add accounts"   # 1. create
+# 2. review the generated file in alembic/versions/ (and `uv run alembic upgrade head --sql`)
+uv run alembic upgrade head                                 # 3. upgrade
+uv run alembic downgrade -1 && uv run alembic upgrade head  # 4. downgrade test
+uv run alembic check                                        # models and migrations agree
+```
+
+New models must be imported in `app/db/registry.py` so autogenerate sees them.
+**Never edit a migration that has been applied beyond local dev** - add a new one.
+
+### Test database
+
+Set `TEST_DATABASE_URL` (see `.env.example`); its database name must end in `_test`.
+Tests create the database if missing, build the schema from the ORM metadata once per
+session, and wrap each test in a rolled-back transaction (service-style `commit()` is
+isolated too). `tests/test_migrations.py` verifies the Alembic path on a scratch database.
+Without `TEST_DATABASE_URL`, database tests are skipped.
+
 ## Conventions
 
 - Money is never a float; amounts are integer minor units (see Task 2).

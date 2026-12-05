@@ -21,6 +21,16 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     database_url: str = Field(description="SQLAlchemy async URL (postgresql+asyncpg://...)")
+    # Tests must never run against the dev database; see tests/conftest.py for the guard
+    # (the database name has to end in "_test").
+    test_database_url: str | None = None
+
+    # Connection pool (ignored for NullPool engines used in tests/migrations).
+    db_pool_size: int = Field(default=10, ge=1)
+    db_max_overflow: int = Field(default=20, ge=0)
+    db_pool_timeout: int = Field(default=30, ge=1)
+    db_echo: bool = False
+
     redis_url: str = "redis://localhost:6379/0"
 
     jwt_secret: str = Field(min_length=32, description="Signing secret for access tokens")
