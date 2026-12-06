@@ -12,7 +12,7 @@ See [`plan.md`](plan.md) for the full product plan and [`tasks/README.md`](tasks
 | Frontend | Angular 21 (standalone components, signals), **Tailwind CSS 4** |
 | Charts | To be decided in Task 13 (ECharts or Chart.js) |
 | Tests | pytest (backend), Vitest (Angular unit), Playwright (E2E) |
-| Local services | PostgreSQL 16 and Redis 7 via Docker Compose |
+| Local services | PostgreSQL 16 and Redis 7 via Docker Compose (plus Mailpit for dev email, see Email) |
 
 ## Repository layout
 
@@ -20,7 +20,7 @@ See [`plan.md`](plan.md) for the full product plan and [`tasks/README.md`](tasks
 backend/    FastAPI app (app/core, app/api, app/db, app/modules/*), tests
 frontend/   Angular app (src/app/core, shared, layout, features/*), e2e/
 tasks/      Step-by-step implementation tasks derived from plan.md
-docker-compose.yml   Local PostgreSQL + Redis
+docker-compose.yml   Local PostgreSQL + Redis + Mailpit
 .env.example         Documented environment variables
 ```
 
@@ -32,7 +32,7 @@ Node 22+ (24 used here), npm, Python ≥ 3.12, [uv](https://docs.astral.sh/uv/) 
 
 ```bash
 cp .env.example .env          # then set JWT_SECRET and POSTGRES_PASSWORD (keep DATABASE_URL in sync)
-docker compose up -d --wait   # PostgreSQL + Redis
+docker compose up -d --wait   # PostgreSQL + Redis + Mailpit
 cd backend && uv sync         # Python dependencies
 cd ../frontend && npm install # Node dependencies
 npx playwright install chromium
@@ -120,6 +120,24 @@ Without `TEST_DATABASE_URL`, database tests are skipped.
 Endpoints under `/api/v1`: `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`, `/auth/logout-all`, `GET /users/me`.
 
 **Frontend contract (Task 7):** after login, keep `access_token` in memory. To refresh, call `POST /auth/refresh` with `credentials: 'include'` and `X-CSRF-Token` copied from the `csrf_token` cookie, and **only one refresh at a time** (a second concurrent use of the same token counts as reuse and ends the session).
+
+## Email (Task 5)
+
+Every account email (verification, "you already have an account", password reset, password
+changed, deletion requested) goes through one `EmailSender` in `app/core/email.py`. Templates
+(HTML + plain text, Jinja2) live in `app/core/email_templates/` and are rendered by
+`app/core/email_render.py`.
+
+| Topic | Decision |
+|---|---|
+| Backend selection | `EMAIL_BACKEND` = `smtp` \| `console` \| `memory`. Unset means `memory` when `ENVIRONMENT=test`, otherwise `smtp`. |
+| Development | `smtp` to **Mailpit** (started by `docker compose up -d --wait`). SMTP on `127.0.0.1:1025`; read the mail at http://127.0.0.1:8025. |
+| Tests | `memory`: use the `outbox` fixture to inspect what was sent. No network. |
+| Production | Must be `smtp` with real `SMTP_*` settings (and usually `SMTP_STARTTLS=true`). `console` and `memory` are **rejected at startup** so mail is never silently dropped. |
+| Links | Built from `FRONTEND_BASE_URL` with `build_frontend_link()`; HTML is autoescaped, text is raw so links stay copy-pasteable. |
+| Logging | Only recipient, subject and exception type are logged. **Never the body or a token** (links carry live tokens), and never exception text. |
+| Failures | `send_email_safely()` swallows and logs send errors so a delivery problem never changes an API response. Send only after the database commit succeeds. |
+| Header injection | CR/LF in a recipient or subject is rejected before any SMTP connection. |
 
 ## Conventions
 
