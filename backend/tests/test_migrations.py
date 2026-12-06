@@ -30,8 +30,15 @@ def _ok(result: subprocess.CompletedProcess[str]) -> str:
 
 def test_upgrade_downgrade_round_trip(scratch_database_url: URL) -> None:
     _ok(_alembic(scratch_database_url, "upgrade", "head"))
-    assert "0001" in _ok(_alembic(scratch_database_url, "current"))
+    assert "0002" in _ok(_alembic(scratch_database_url, "current"))
     # Models and migrations must agree (fails once a model lacks a migration).
     _ok(_alembic(scratch_database_url, "check"))
     _ok(_alembic(scratch_database_url, "downgrade", "base"))
+    _ok(_alembic(scratch_database_url, "upgrade", "head"))
+
+
+def test_phase1_migration_downgrades_one_step(scratch_database_url: URL) -> None:
+    _ok(_alembic(scratch_database_url, "upgrade", "head"))
+    _ok(_alembic(scratch_database_url, "downgrade", "0001"))
+    assert "0001" in _ok(_alembic(scratch_database_url, "current"))
     _ok(_alembic(scratch_database_url, "upgrade", "head"))
