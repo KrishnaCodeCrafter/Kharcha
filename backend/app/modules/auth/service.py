@@ -44,6 +44,7 @@ from app.core.security import (
 from app.db.base import utcnow as now_utc
 from app.modules.auth.models import (
     EmailVerificationToken,
+    PasswordResetToken,
     User,
     UserPreference,
     UserSession,
@@ -57,7 +58,7 @@ class AuthError(Exception):
     """Authentication failed. The message is always generic and safe to show."""
 
 
-class VerificationTokenError(Exception):
+class EmailTokenError(Exception):
     """The emailed token is unknown, expired, already used, or its account is unusable.
 
     One exception for every cause, so the response cannot be used to probe which it was.
@@ -145,17 +146,17 @@ async def verify_email(db: AsyncSession, *, token: str) -> None:
     row = result.scalar_one_or_none()
     if row is None:
         audit.emit("email_verify_failed", reason="unknown_token")
-        raise VerificationTokenError
+        raise EmailTokenError
     if row.used_at is not None:
         audit.emit("email_verify_failed", user_id=str(row.user_id), reason="already_used")
-        raise VerificationTokenError
+        raise EmailTokenError
     if row.expires_at <= now:
         audit.emit("email_verify_failed", user_id=str(row.user_id), reason="expired")
-        raise VerificationTokenError
+        raise EmailTokenError
     user = await db.get(User, row.user_id)
     if user is None or not _is_usable(user):
         audit.emit("email_verify_failed", user_id=str(row.user_id), reason="user_unusable")
-        raise VerificationTokenError
+        raise EmailTokenError
 
     row.used_at = now
     if not user.is_email_verified:
@@ -179,6 +180,99 @@ async def resend_verification(db: AsyncSession, *, email: str) -> EmailMessage |
     await db.commit()
     audit.emit("verification_resent", user_id=str(user.id))
     return message
+
+
+# ---- Password reset ------------------------------------------------------------------
+
+
+async def _revoke_user_sessions(db: AsyncSession, user_id: uuid.UUID, now: datetime) -> int:
+    """Revoke every active session of the user (no commit). Returns how many."""
+    result = await db.execute(
+        update(UserSession)
+        .where(UserSession.user_id == user_id, UserSession.revoked_at.is_(None))
+        .values(revoked_at=now)
+        .returning(UserSession.id)
+    )
+    return len(result.all())
+
+
+async def request_password_reset(db: AsyncSession, *, email: str) -> EmailMessage | None:
+    """Issue a reset link if the account exists; ``None`` (send nothing) otherwise.
+
+    The caller answers identically either way, so this never reveals whether an email is
+    registered. Earlier unused reset links are deleted: only the newest one works.
+    """
+    user = await get_user_by_email(db, email)
+    if user is None or not _is_usable(user):
+        audit.emit("password_reset_requested_skipped")
+        return None
+    now = now_utc()
+    ttl_minutes = get_settings().password_reset_ttl_minutes
+    await db.execute(
+        delete(PasswordResetToken).where(
+            PasswordResetToken.user_id == user.id, PasswordResetToken.used_at.is_(None)
+        )
+    )
+    raw = secrets.token_urlsafe(32)
+    db.add(
+        PasswordResetToken(
+            user_id=user.id,
+            token_hash=hash_token(raw),
+            expires_at=now + timedelta(minutes=ttl_minutes),
+        )
+    )
+    await db.commit()
+    audit.emit("password_reset_requested", user_id=str(user.id))
+    return render_email(
+        EmailTemplate.RESET_PASSWORD,
+        to=user.email,
+        link=build_frontend_link("/auth/reset-password", {"token": raw}),
+        expires_in=f"{ttl_minutes} minutes",
+    )
+
+
+async def reset_password(db: AsyncSession, *, token: str, new_password: str) -> EmailMessage:
+    """Consume a reset token, set the new password and sign the user out everywhere.
+
+    The password policy is enforced by the request schema before this runs. Returns the
+    "your password was changed" notice for the caller to send.
+    """
+    now = now_utc()
+    result = await db.execute(
+        select(PasswordResetToken)
+        .where(PasswordResetToken.token_hash == hash_token(token))
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    row = result.scalar_one_or_none()
+    if row is None:
+        audit.emit("password_reset_failed", reason="unknown_token")
+        raise EmailTokenError
+    if row.used_at is not None:
+        audit.emit("password_reset_failed", user_id=str(row.user_id), reason="already_used")
+        raise EmailTokenError
+    if row.expires_at <= now:
+        audit.emit("password_reset_failed", user_id=str(row.user_id), reason="expired")
+        raise EmailTokenError
+    user = await db.get(User, row.user_id)
+    if user is None or not _is_usable(user):
+        audit.emit("password_reset_failed", user_id=str(row.user_id), reason="user_unusable")
+        raise EmailTokenError
+
+    user.password_hash = await hash_password_async(new_password)
+    # Whoever owns the inbox has proven control, so a lockout from failed guesses is lifted.
+    user.failed_login_count = 0
+    user.locked_until = None
+    row.used_at = now
+    await db.execute(  # any other outstanding reset links are now meaningless
+        delete(PasswordResetToken).where(
+            PasswordResetToken.user_id == user.id, PasswordResetToken.used_at.is_(None)
+        )
+    )
+    revoked = await _revoke_user_sessions(db, user.id, now)
+    await db.commit()
+    audit.emit("password_reset_success", user_id=str(user.id), sessions_revoked=revoked)
+    return render_email(EmailTemplate.PASSWORD_CHANGED, to=user.email)
 
 
 # ---- Registration --------------------------------------------------------------------

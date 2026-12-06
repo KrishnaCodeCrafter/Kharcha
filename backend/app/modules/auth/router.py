@@ -17,11 +17,13 @@ from app.modules.auth.cookies import clear_auth_cookies, require_csrf, set_auth_
 from app.modules.auth.dependencies import AuthContext, CurrentUser, get_auth_context
 from app.modules.auth.models import UserPreference
 from app.modules.auth.schemas import (
+    ForgotPasswordRequest,
     LoginRequest,
     MessageResponse,
     PreferencesRead,
     RegisterRequest,
     ResendVerificationRequest,
+    ResetPasswordRequest,
     TokenResponse,
     UserRead,
     VerifyEmailRequest,
@@ -29,8 +31,8 @@ from app.modules.auth.schemas import (
 from app.modules.auth.service import (
     AuthError,
     EmailNotVerifiedError,
+    EmailTokenError,
     IssuedSession,
-    VerificationTokenError,
 )
 
 auth_router = APIRouter(prefix="/auth", tags=["auth"])
@@ -46,10 +48,15 @@ RESEND_VERIFICATION_MESSAGE = (
     "we have sent a new verification link."
 )
 EMAIL_VERIFIED_MESSAGE = "Your email address is verified. You can now sign in."
+RESET_LINK_SENT_MESSAGE = (
+    "If an account exists for this email, we have sent a link to reset the password."
+)
+RESET_DONE_MESSAGE = "Your password has been reset. Sign in with your new password."
 _LOGIN_FAILED = "Invalid email or password"
 _EMAIL_NOT_VERIFIED = "Email address not verified"
 _REFRESH_FAILED = "Invalid or expired session"
 _INVALID_VERIFICATION_LINK = "This verification link is invalid or has expired"
+_INVALID_RESET_LINK = "This password reset link is invalid or has expired"
 
 
 def _queue_email(background: BackgroundTasks, message: EmailMessage | None) -> None:
@@ -117,7 +124,7 @@ async def verify_email(body: VerifyEmailRequest, db: DbSession) -> Response:
     """Consume the emailed token. Does not sign the user in: they still log in normally."""
     try:
         await service.verify_email(db, token=body.token)
-    except VerificationTokenError:
+    except EmailTokenError:
         return JSONResponse(
             {"detail": _INVALID_VERIFICATION_LINK, "code": "invalid_token"},
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -150,6 +157,53 @@ async def resend_verification(
     message = await service.resend_verification(db, email=body.email)
     _queue_email(background, message)
     return MessageResponse(message=RESEND_VERIFICATION_MESSAGE)
+
+
+@auth_router.post(
+    "/forgot-password",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=MessageResponse,
+    dependencies=[Depends(ip_rate_limit("forgot-password", "rate_limit_forgot_password_per_ip"))],
+)
+async def forgot_password(
+    body: ForgotPasswordRequest, db: DbSession, background: BackgroundTasks
+) -> MessageResponse:
+    """Same answer whether or not the email is registered."""
+    settings = get_settings()
+    get_rate_limiter().hit(
+        f"forgot-password:email:{body.email}",
+        limit=settings.rate_limit_forgot_password_per_email,
+        window_seconds=settings.rate_limit_window_seconds,
+    )
+    message = await service.request_password_reset(db, email=body.email)
+    _queue_email(background, message)
+    return MessageResponse(message=RESET_LINK_SENT_MESSAGE)
+
+
+@auth_router.post(
+    "/reset-password",
+    response_model=MessageResponse,
+    dependencies=[Depends(ip_rate_limit("reset-password", "rate_limit_reset_password_per_ip"))],
+)
+async def reset_password(
+    body: ResetPasswordRequest, db: DbSession, background: BackgroundTasks
+) -> Response:
+    """Consume the emailed token, set the password, and end every session of the user."""
+    try:
+        notice = await service.reset_password(db, token=body.token, new_password=body.new_password)
+    except EmailTokenError:
+        return JSONResponse(
+            {"detail": _INVALID_RESET_LINK, "code": "invalid_token"},
+            status_code=status.HTTP_400_BAD_REQUEST,
+            headers={"Cache-Control": "no-store"},
+        )
+    _queue_email(background, notice)
+    response = JSONResponse(
+        MessageResponse(message=RESET_DONE_MESSAGE).model_dump(),
+        headers={"Cache-Control": "no-store"},
+    )
+    clear_auth_cookies(response)  # this browser's own session just ended too
+    return response
 
 
 @auth_router.post(

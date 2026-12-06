@@ -70,9 +70,15 @@ class Settings(BaseSettings):
     # too, so hitting it reveals nothing about whether an account exists.
     rate_limit_resend_verification_per_ip: int = Field(default=10, ge=1)
     rate_limit_resend_verification_per_email: int = Field(default=3, ge=1)
+    # Forgot-password sends mail too, so it gets the same tight limits as resend.
+    rate_limit_forgot_password_per_ip: int = Field(default=10, ge=1)
+    rate_limit_forgot_password_per_email: int = Field(default=3, ge=1)
+    rate_limit_reset_password_per_ip: int = Field(default=20, ge=1)
 
     # ---- Emailed one-time tokens (Task 5) -----------------------------------------
     email_verification_ttl_hours: int = Field(default=24, ge=1)
+    # Reset links are short-lived: they grant account takeover if intercepted.
+    password_reset_ttl_minutes: int = Field(default=30, ge=5, le=60)
 
     # ---- Email (Task 5) -----------------------------------------------------------
     # None = "memory" when ENVIRONMENT=test, otherwise "smtp" (Mailpit in development).

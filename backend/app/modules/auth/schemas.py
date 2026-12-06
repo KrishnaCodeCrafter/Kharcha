@@ -53,6 +53,20 @@ class ResendVerificationRequest(BaseModel):
     email: Email
 
 
+class ForgotPasswordRequest(BaseModel):
+    email: Email
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(min_length=1, max_length=256)
+    new_password: str
+
+    @field_validator("new_password")
+    @classmethod
+    def _check_policy(cls, value: str) -> str:
+        return validate_password_policy(value)
+
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"  # noqa: S105 - OAuth token type label, not a secret
