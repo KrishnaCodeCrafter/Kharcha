@@ -104,6 +104,23 @@ session, and wrap each test in a rolled-back transaction (service-style `commit(
 isolated too). `tests/test_migrations.py` verifies the Alembic path on a scratch database.
 Without `TEST_DATABASE_URL`, database tests are skipped.
 
+## Authentication (Task 4)
+
+| Topic | Decision |
+|---|---|
+| Passwords | Argon2id (64 MiB, 3 passes, 4 lanes); 12-128 chars, common passwords rejected; rehashed on login if parameters change. |
+| Access token | HS256 JWT, 15 min, claims `sub`, `sid`, `iat`, `exp`, `jti`, `type`. Sent as `Authorization: Bearer`, **kept in memory** by the frontend (never a cookie, so no CSRF exposure). |
+| `sid` claim | The refresh-token **family id** (one login). Rotation keeps in-flight access tokens valid; logout, logout-all and reuse detection revoke them at once. |
+| Refresh token | Opaque random string, stored only as a SHA-256 hash. Cookie `refresh_token`: HttpOnly, `SameSite=Strict`, `Path=/api/v1/auth`, `Secure` in production. Rotates on every use; 30-day sliding life, 90-day absolute cap. |
+| Reuse detection | Replaying a rotated or revoked refresh token revokes the whole family and returns 401. |
+| CSRF | `/auth/refresh` and `/auth/logout` need an allowed `Origin` (or `Referer`) **and** an `X-CSRF-Token` header equal to the readable `csrf_token` cookie. |
+| Lockout | 5 failed logins lock the account for 15 min. Every failure mode returns the same 401. |
+| Rate limits | Per IP on login/register/refresh, plus per email on login; 429 with `Retry-After`. In-process for now (see `app/core/rate_limit.py`); move to Redis in Task 23. |
+
+Endpoints under `/api/v1`: `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`, `/auth/logout-all`, `GET /users/me`.
+
+**Frontend contract (Task 7):** after login, keep `access_token` in memory. To refresh, call `POST /auth/refresh` with `credentials: 'include'` and `X-CSRF-Token` copied from the `csrf_token` cookie, and **only one refresh at a time** (a second concurrent use of the same token counts as reuse and ends the session).
+
 ## Conventions
 
 - Money is never a float; amounts are integer minor units (see Task 2).
