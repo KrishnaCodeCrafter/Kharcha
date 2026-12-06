@@ -19,6 +19,9 @@ os.environ.setdefault("ENVIRONMENT", "test")
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost:5432/test")
 os.environ.setdefault("JWT_SECRET", "test-secret-test-secret-test-secret-0123456789")
 os.environ.setdefault("CORS_ORIGINS", "http://localhost:4200")
+# Pin the in-memory sender: an environment variable beats the repo's .env file, so an
+# EMAIL_BACKEND=smtp (Mailpit) line in a developer's .env cannot leak into the test run.
+os.environ.setdefault("EMAIL_BACKEND", "memory")
 
 import asyncio  # noqa: E402
 import re  # noqa: E402

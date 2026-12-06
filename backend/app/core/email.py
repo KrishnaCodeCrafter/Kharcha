@@ -12,7 +12,8 @@ Safety properties
   the exception type. Registration and password-reset responses are deliberately generic,
   so a delivery problem must not change them.
 * **Header injection is impossible.** ``SmtpEmailSender`` builds the message (the stdlib
-  rejects CR/LF in header values) before it opens any connection.
+  rejects CR/LF in header values) and checks that the recipient is exactly one address
+  (a comma-separated ``To`` would mail everyone in it) before it opens any connection.
 * **Backends:** ``smtp`` (Mailpit in development), ``console`` (logs only), ``memory``
   (tests). Production must use ``smtp`` (enforced in ``Settings``).
 
@@ -26,6 +27,7 @@ import ssl
 from collections.abc import Mapping
 from dataclasses import dataclass
 from email.message import EmailMessage as MimeMessage
+from email.utils import getaddresses
 from functools import lru_cache
 from typing import Protocol
 from urllib.parse import urlencode
@@ -97,6 +99,11 @@ class SmtpEmailSender:
         mime["From"] = self._from_address
         mime["To"] = message.to
         mime["Subject"] = message.subject
+        # Setting the headers above already rejected CR/LF. A comma-separated "To" would still
+        # be delivered to every address in it, so insist on exactly one recipient.
+        recipients = [addr for _, addr in getaddresses([message.to]) if addr]
+        if len(recipients) != 1 or "@" not in recipients[0]:
+            raise ValueError("The recipient must be a single email address")
         mime.set_content(message.text)
         mime.add_alternative(message.html, subtype="html")
         return mime

@@ -133,7 +133,7 @@ changed, deletion requested) goes through one `EmailSender` in `app/core/email.p
 | Backend selection | `EMAIL_BACKEND` = `smtp` \| `console` \| `memory`. Unset means `memory` when `ENVIRONMENT=test`, otherwise `smtp`. |
 | Development | `smtp` to **Mailpit** (started by `docker compose up -d --wait`). SMTP on `127.0.0.1:1025`; read the mail at http://127.0.0.1:8025. |
 | Tests | `memory`: use the `outbox` fixture to inspect what was sent. No network. |
-| Production | Must be `smtp` with real `SMTP_*` settings (and usually `SMTP_STARTTLS=true`). `console` and `memory` are **rejected at startup** so mail is never silently dropped. |
+| Production | Must be `smtp` with real `SMTP_*` settings (and usually `SMTP_STARTTLS=true`). Startup **fails** if `EMAIL_BACKEND` is `console`/`memory`, if `FRONTEND_BASE_URL` is not a public `https` URL, or if `SMTP_HOST` is localhost, so mail is never dropped or sent with dead links. |
 | Links | Built from `FRONTEND_BASE_URL` with `build_frontend_link()`; HTML is autoescaped, text is raw so links stay copy-pasteable. |
 | Logging | Only recipient, subject and exception type are logged. **Never the body or a token** (links carry live tokens), and never exception text. |
 | Failures | `send_email_safely()` swallows and logs send errors so a delivery problem never changes an API response. Send only after the database commit succeeds. |

@@ -8,7 +8,7 @@ from typing import Any, ClassVar
 import pytest
 from pydantic import ValidationError
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.email import (
     ConsoleEmailSender,
     EmailMessage,
@@ -21,6 +21,14 @@ from app.core.email import (
 
 SECRET = "SECRET-TOKEN-123"
 
+# Values a real production deployment would set. Production tests start from these so that
+# only the setting under test can make validation fail.
+_PRODUCTION_EMAIL = {
+    "email_backend": "smtp",  # the test run pins "memory" in the environment
+    "frontend_base_url": "https://app.example.com",
+    "smtp_host": "smtp.example.com",
+}
+
 
 def _message(
     *, to: str = "u@example.com", text: str = "body", html: str = "<p>body</p>"
@@ -29,7 +37,14 @@ def _message(
 
 
 def _settings(**overrides: Any) -> Settings:
-    return Settings(database_url="postgresql+asyncpg://u:p@h/db", jwt_secret="x" * 32, **overrides)
+    values: dict[str, Any] = {
+        "database_url": "postgresql+asyncpg://u:p@h/db",
+        "jwt_secret": "x" * 32,
+    }
+    if overrides.get("environment") == "production":
+        values.update(_PRODUCTION_EMAIL)
+    values.update(overrides)
+    return Settings(**values)
 
 
 def _logged(caplog: pytest.LogCaptureFixture) -> str:
@@ -163,6 +178,31 @@ async def test_smtp_sender_rejects_header_injection(fake_smtp: type[FakeSMTP]) -
     assert fake_smtp.instances == []  # rejected before any connection was made
 
 
+@pytest.mark.parametrize(
+    "recipient",
+    [
+        "victim@example.com, attacker@example.net",
+        "victim@example.com,attacker@example.net",
+        "",
+        "not-an-address",
+    ],
+)
+async def test_smtp_sender_rejects_anything_but_a_single_address(
+    fake_smtp: type[FakeSMTP], recipient: str
+) -> None:
+    # A comma-separated "To" would be delivered to every address in it.
+    sender = SmtpEmailSender(host="smtp.test", port=2525, from_address="no-reply@app.test")
+    with pytest.raises(ValueError, match="single email address"):
+        await sender.send(_message(to=recipient))
+    assert fake_smtp.instances == []
+
+
+async def test_smtp_sender_accepts_a_display_name_recipient(fake_smtp: type[FakeSMTP]) -> None:
+    sender = SmtpEmailSender(host="smtp.test", port=2525, from_address="no-reply@app.test")
+    await sender.send(_message(to="Asha <asha@example.com>"))
+    assert len(fake_smtp.instances[0].sent) == 1
+
+
 # ---- failure-safe sending ------------------------------------------------------------
 
 
@@ -217,3 +257,35 @@ def test_production_allows_smtp_backend() -> None:
     assert _settings(environment="production", email_backend="smtp").resolved_email_backend == (
         "smtp"
     )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost:4200",  # the development default
+        "https://localhost",
+        "https://127.0.0.1:4200",
+        "http://app.example.com",  # not https: tokens would travel in clear text
+    ],
+)
+def test_production_rejects_dev_frontend_base_url(url: str) -> None:
+    # Emailed verify/reset links are built from this; a dev default would mail dead links.
+    with pytest.raises(ValidationError, match="FRONTEND_BASE_URL"):
+        _settings(environment="production", frontend_base_url=url)
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "::1"])
+def test_production_rejects_loopback_smtp_host(host: str) -> None:
+    with pytest.raises(ValidationError, match="SMTP_HOST"):
+        _settings(environment="production", smtp_host=host)
+
+
+def test_development_keeps_localhost_defaults() -> None:
+    settings = _settings(environment="development")
+    assert settings.frontend_base_url == "http://localhost:4200"
+    assert settings.smtp_host == "localhost"
+
+
+def test_tests_pin_the_memory_backend_regardless_of_dotenv() -> None:
+    # A developer's .env may set EMAIL_BACKEND; the test run must not depend on it.
+    assert get_settings().email_backend == "memory"

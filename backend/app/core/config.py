@@ -2,9 +2,13 @@
 
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Hosts that mean "this machine": fine for development, never for a deployed environment.
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 class Settings(BaseSettings):
@@ -106,6 +110,22 @@ class Settings(BaseSettings):
                 "EMAIL_BACKEND must be 'smtp' in production; "
                 f"'{self.email_backend}' would silently drop every email"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _reject_dev_email_defaults_in_production(self) -> "Settings":
+        # The development defaults point at this machine. In production they would mail
+        # verification/reset links to localhost (or over http) and fail every send quietly.
+        if not self.is_production:
+            return self
+        url = urlparse(self.frontend_base_url)
+        if url.scheme != "https" or (url.hostname or "") in _LOOPBACK_HOSTS:
+            raise ValueError(
+                "FRONTEND_BASE_URL must be the public https URL of the app in production "
+                "(emailed links are built from it)"
+            )
+        if self.smtp_host in _LOOPBACK_HOSTS:
+            raise ValueError("SMTP_HOST must be a real mail server in production, not localhost")
         return self
 
 
