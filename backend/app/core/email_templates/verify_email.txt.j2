@@ -1,0 +1,8 @@
+Welcome to {{ app_name }}!
+
+Please confirm your email address to finish creating your account:
+{{ link }}
+{% if expires_in %}
+This link expires in {{ expires_in }}.
+{% endif %}
+If you didn't expect this email, you can safely ignore it.

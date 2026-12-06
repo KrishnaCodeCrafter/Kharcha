@@ -1,0 +1,9 @@
+{% extends "_layout.html.j2" %}
+{% block content %}
+<p>We received a request to delete your {{ app_name }} account. Your account and its data will be deleted permanently when the grace period ends.</p>
+<p>Changed your mind? Cancel the request:</p>
+<p><a href="{{ link }}" style="display:inline-block;padding:10px 18px;background:#2563eb;color:#ffffff;text-decoration:none;border-radius:6px;">Keep my account</a></p>
+<p style="font-size:13px;color:#6b7280;">If the button doesn't work, copy this link into your browser:<br>{{ link }}</p>
+{% if expires_in %}<p>This link expires in {{ expires_in }}.</p>{% endif %}
+{% endblock %}
+{% block footer %}If you didn't request this, cancel it now and change your password.{% endblock %}

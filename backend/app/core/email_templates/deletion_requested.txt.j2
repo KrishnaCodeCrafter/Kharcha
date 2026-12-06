@@ -1,0 +1,8 @@
+We received a request to delete your {{ app_name }} account. Your account and its data will be deleted permanently when the grace period ends.
+
+Changed your mind? Cancel the request:
+{{ link }}
+{% if expires_in %}
+This link expires in {{ expires_in }}.
+{% endif %}
+If you didn't request this, cancel it now and change your password.
