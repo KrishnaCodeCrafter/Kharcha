@@ -39,7 +39,15 @@ Complete the account lifecycle: verify email ownership, allow safe password reco
 2. Email contains a link to the frontend `/auth/verify-email?token=...`.
 3. `POST /auth/verify-email` consumes the token: checks hash, expiry, unused → sets `is_email_verified = true`, `email_verified_at`, marks token used.
 4. `POST /auth/resend-verification` with rate limiting; invalidates earlier unused tokens.
-5. Decide policy: unverified users may log in but see a banner and cannot use selected features (document which), or are blocked until verified.
+5. **Policy (decided): unverified users are blocked until verified.** They never get a session.
+   - `POST /auth/login`: check credentials first (rate limit and lockout still apply). Wrong password or unknown email → the same generic 401 as before. Correct password but unverified → **no session, no cookies**, return `403` with code `email_not_verified`. This only happens after a correct password, so it does not reveal whether an email is registered.
+   - `POST /auth/refresh` also rejects unverified users.
+   - Because unverified users never hold a session, `get_current_user` only ever sees verified users. Remove or alias `get_current_verified_user` from Task 4 §3.4.
+   - `POST /auth/resend-verification` is **unauthenticated** (takes an email), always returns the same generic response, and is rate-limited by IP and email. It is how a blocked user gets a new link.
+   - Update the Task 4 register message: it must no longer say "You can now sign in". Use wording like "If this email can be registered, check your inbox to verify it."
+   - Duplicate registration: send an "you already have an account" email instead of a verification link, keeping the response non-enumerating.
+   - Google OAuth users start verified and skip the block.
+   - Update the Task 4 tests: add a helper/fixture that creates a verified user, and use it in the register → login → `/users/me` and refresh/logout tests.
 
 ### 3.3 Password reset
 1. `POST /auth/forgot-password` with email → always return the same generic response; if the user exists, create a reset token (hash stored, expiry 30–60 min, single-use) and send the email.
@@ -63,6 +71,9 @@ Complete the account lifecycle: verify email ownership, allow safe password reco
 
 ## 4. Acceptance Criteria
 - [ ] Verification link works once, expires after TTL, and cannot be reused.
+- [ ] Unverified users cannot get a session: login with a correct password returns 403 `email_not_verified` and sets no cookies; wrong password/unknown email still return the generic 401.
+- [ ] Resend-verification works without login, is rate-limited, and gives the same response for known and unknown emails.
+- [ ] Register message no longer implies the user can sign in immediately.
 - [ ] Reset link works once, expires, and revokes all sessions after use.
 - [ ] Forgot-password does not reveal whether an email is registered.
 - [ ] Tokens are stored hashed; plain tokens only exist in the email.
@@ -72,6 +83,9 @@ Complete the account lifecycle: verify email ownership, allow safe password reco
 
 ## 5. Tests (Pytest)
 - Verify: valid, expired, reused, tampered tokens.
+- Unverified login: correct password → 403 and no session row/cookies; wrong password → same 401 as unknown email; verifying then logging in succeeds.
+- Unverified user cannot refresh.
+- Resend-verification: old unused tokens invalidated, generic response for unknown email.
 - Reset: valid, expired, reused, session revocation, generic responses.
 - Password change with wrong current password.
 - Rate limiting on resend/forgot endpoints.

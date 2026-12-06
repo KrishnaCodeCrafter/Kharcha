@@ -39,6 +39,32 @@ class Settings(BaseSettings):
     # cookie-based auth requires credentialed CORS.
     cors_origins: str = "http://localhost:4200"
 
+    # ---- Authentication (Task 4) --------------------------------------------------
+    access_token_ttl_minutes: int = Field(default=15, ge=1, le=60)
+    refresh_token_ttl_days: int = Field(default=30, ge=1)
+    # Hard cap on a session family's lifetime, however often it is refreshed.
+    refresh_absolute_max_days: int = Field(default=90, ge=1)
+    refresh_cookie_name: str = "refresh_token"
+    csrf_cookie_name: str = "csrf_token"
+    csrf_header_name: str = "X-CSRF-Token"
+    # None = secure cookies in production only (the test client talks plain http).
+    cookie_secure: bool | None = None
+    cookie_samesite: Literal["lax", "strict"] = "strict"
+
+    max_failed_logins: int = Field(default=5, ge=1)
+    lockout_minutes: int = Field(default=15, ge=1)
+
+    # Rate limits, per IP (and per email for login), in requests per window.
+    rate_limit_window_seconds: int = Field(default=60, ge=1)
+    rate_limit_login_per_ip: int = Field(default=30, ge=1)
+    rate_limit_login_per_email: int = Field(default=10, ge=1)
+    rate_limit_register_per_ip: int = Field(default=10, ge=1)
+    rate_limit_refresh_per_ip: int = Field(default=60, ge=1)
+
+    @property
+    def cookies_secure(self) -> bool:
+        return self.is_production if self.cookie_secure is None else self.cookie_secure
+
     @property
     def cors_origins_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

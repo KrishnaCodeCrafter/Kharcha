@@ -31,6 +31,7 @@ from sqlalchemy.engine import URL, make_url  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: E402
 
 from app.core.config import get_settings  # noqa: E402
+from app.core.rate_limit import get_rate_limiter  # noqa: E402
 from app.db import registry  # noqa: E402, F401
 from app.db.base import Base  # noqa: E402
 from app.db.session import get_db, make_engine  # noqa: E402
@@ -84,6 +85,12 @@ async def _drop_database(url: URL) -> None:
             await conn.execute(text(f"DROP DATABASE IF EXISTS {quoted} WITH (FORCE)"))  # noqa: S608
     finally:
         await admin.dispose()
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter() -> None:
+    """The limiter is process-wide; clear it so one test's requests never throttle another."""
+    get_rate_limiter().reset()
 
 
 @pytest.fixture(scope="session")

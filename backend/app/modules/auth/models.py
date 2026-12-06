@@ -18,6 +18,7 @@ Decisions:
 import uuid
 from datetime import datetime
 from enum import StrEnum
+from ipaddress import IPv4Address, IPv6Address
 
 from sqlalchemy import (
     Boolean,
@@ -129,7 +130,9 @@ class UserSession(Base, UUIDPrimaryKeyMixin, UserOwnedMixin):
         Uuid(as_uuid=True), nullable=False, index=True
     )
     user_agent: Mapped[str | None] = mapped_column(String(512), nullable=True)
-    ip_address: Mapped[str | None] = mapped_column(INET, nullable=True)
+    # asyncpg returns ``inet`` as an ipaddress object, so the annotation says so. Serialise
+    # with ``str(...)`` when exposing it (e.g. the sessions list in Task 6).
+    ip_address: Mapped[IPv4Address | IPv6Address | None] = mapped_column(INET, nullable=True)
     device_label: Mapped[str | None] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
