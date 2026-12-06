@@ -61,6 +61,20 @@ class Settings(BaseSettings):
     rate_limit_register_per_ip: int = Field(default=10, ge=1)
     rate_limit_refresh_per_ip: int = Field(default=60, ge=1)
 
+    # ---- Email (Task 5) -----------------------------------------------------------
+    # None = "memory" when ENVIRONMENT=test, otherwise "smtp" (Mailpit in development).
+    # "console" and "memory" never deliver mail, so production rejects them.
+    email_backend: Literal["smtp", "console", "memory"] | None = None
+    smtp_host: str = "localhost"
+    smtp_port: int = Field(default=1025, ge=1, le=65535)
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    smtp_starttls: bool = False
+    email_from: str = "Expense Tracker <no-reply@expense-tracker.local>"
+    # Base URL of the Angular app: emailed verify/reset/cancel links point here.
+    frontend_base_url: str = "http://localhost:4200"
+    app_name: str = "Expense Tracker"
+
     @property
     def cookies_secure(self) -> bool:
         return self.is_production if self.cookie_secure is None else self.cookie_secure
@@ -73,10 +87,25 @@ class Settings(BaseSettings):
     def is_production(self) -> bool:
         return self.environment == "production"
 
+    @property
+    def resolved_email_backend(self) -> Literal["smtp", "console", "memory"]:
+        if self.email_backend is not None:
+            return self.email_backend
+        return "memory" if self.environment == "test" else "smtp"
+
     @model_validator(mode="after")
     def _reject_wildcard_cors(self) -> "Settings":
         if "*" in self.cors_origins_list:
             raise ValueError("CORS_ORIGINS must list explicit origins; '*' is not allowed")
+        return self
+
+    @model_validator(mode="after")
+    def _reject_non_delivering_email_backend_in_production(self) -> "Settings":
+        if self.is_production and self.email_backend in ("console", "memory"):
+            raise ValueError(
+                "EMAIL_BACKEND must be 'smtp' in production; "
+                f"'{self.email_backend}' would silently drop every email"
+            )
         return self
 
 

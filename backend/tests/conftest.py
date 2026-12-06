@@ -9,7 +9,8 @@ Database tests run against ``TEST_DATABASE_URL`` only (never the dev database):
   code that calls ``session.commit()`` (services do) leaves no data behind.
 
 Fixtures: ``client`` (no database), ``db_session``, ``db_client`` (``get_db`` overridden
-with ``db_session``), ``scratch_database_url`` (throwaway DB for migration tests).
+with ``db_session``), ``scratch_database_url`` (throwaway DB for migration tests) and
+``outbox`` (emails sent through the in-memory sender during a test).
 """
 
 import os
@@ -22,7 +23,7 @@ os.environ.setdefault("CORS_ORIGINS", "http://localhost:4200")
 import asyncio  # noqa: E402
 import re  # noqa: E402
 from collections.abc import AsyncIterator, Coroutine, Iterator  # noqa: E402
-from typing import Any  # noqa: E402
+from typing import TYPE_CHECKING, Any  # noqa: E402
 
 import pytest  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
@@ -36,6 +37,9 @@ from app.db import registry  # noqa: E402, F401
 from app.db.base import Base  # noqa: E402
 from app.db.session import get_db, make_engine  # noqa: E402
 from app.main import app  # noqa: E402
+
+if TYPE_CHECKING:
+    from app.core.email import EmailMessage
 
 _SAFE_DB_NAME = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -171,3 +175,15 @@ def scratch_database_url(test_database_url: URL) -> Iterator[URL]:
         yield url
     finally:
         _run(_drop_database(url))
+
+
+@pytest.fixture
+def outbox() -> Iterator[list["EmailMessage"]]:
+    """Emails sent through the in-memory sender during one test (cleared before and after)."""
+    from app.core.email import InMemoryEmailSender, get_email_sender
+
+    sender = get_email_sender()
+    assert isinstance(sender, InMemoryEmailSender)
+    sender.clear()
+    yield sender.outbox
+    sender.clear()
