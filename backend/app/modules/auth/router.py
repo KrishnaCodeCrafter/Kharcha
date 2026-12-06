@@ -5,10 +5,11 @@ from collections.abc import Awaitable, Callable
 from ipaddress import IPv4Address, IPv6Address
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 
 from app.core.config import get_settings
+from app.core.email import EmailMessage, get_email_sender, send_email_safely
 from app.core.rate_limit import client_ip, get_rate_limiter
 from app.db.session import DbSession
 from app.modules.auth import service
@@ -20,10 +21,17 @@ from app.modules.auth.schemas import (
     MessageResponse,
     PreferencesRead,
     RegisterRequest,
+    ResendVerificationRequest,
     TokenResponse,
     UserRead,
+    VerifyEmailRequest,
 )
-from app.modules.auth.service import AuthError, EmailNotVerifiedError, IssuedSession
+from app.modules.auth.service import (
+    AuthError,
+    EmailNotVerifiedError,
+    IssuedSession,
+    VerificationTokenError,
+)
 
 auth_router = APIRouter(prefix="/auth", tags=["auth"])
 users_router = APIRouter(prefix="/users", tags=["users"])
@@ -33,9 +41,21 @@ REGISTER_MESSAGE = (
     "If this email can be registered, check your inbox for a link to verify it. "
     "You need to verify your email address before you can sign in."
 )
+RESEND_VERIFICATION_MESSAGE = (
+    "If this email belongs to an account that still needs verifying, "
+    "we have sent a new verification link."
+)
+EMAIL_VERIFIED_MESSAGE = "Your email address is verified. You can now sign in."
 _LOGIN_FAILED = "Invalid email or password"
 _EMAIL_NOT_VERIFIED = "Email address not verified"
 _REFRESH_FAILED = "Invalid or expired session"
+_INVALID_VERIFICATION_LINK = "This verification link is invalid or has expired"
+
+
+def _queue_email(background: BackgroundTasks, message: EmailMessage | None) -> None:
+    """Send after the response, so mail latency never shows and cannot fail the request."""
+    if message is not None:
+        background.add_task(send_email_safely, get_email_sender(), message)
 
 
 def ip_rate_limit(scope: str, limit_setting: str) -> Callable[[Request], Awaitable[None]]:
@@ -80,9 +100,56 @@ def _token_response(issued: IssuedSession) -> Response:
     response_model=MessageResponse,
     dependencies=[Depends(ip_rate_limit("register", "rate_limit_register_per_ip"))],
 )
-async def register(body: RegisterRequest, db: DbSession) -> MessageResponse:
-    await service.register(db, email=body.email, password=body.password)
+async def register(
+    body: RegisterRequest, db: DbSession, background: BackgroundTasks
+) -> MessageResponse:
+    message = await service.register(db, email=body.email, password=body.password)
+    _queue_email(background, message)
     return MessageResponse(message=REGISTER_MESSAGE)
+
+
+@auth_router.post(
+    "/verify-email",
+    response_model=MessageResponse,
+    dependencies=[Depends(ip_rate_limit("verify-email", "rate_limit_verify_email_per_ip"))],
+)
+async def verify_email(body: VerifyEmailRequest, db: DbSession) -> Response:
+    """Consume the emailed token. Does not sign the user in: they still log in normally."""
+    try:
+        await service.verify_email(db, token=body.token)
+    except VerificationTokenError:
+        return JSONResponse(
+            {"detail": _INVALID_VERIFICATION_LINK, "code": "invalid_token"},
+            status_code=status.HTTP_400_BAD_REQUEST,
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(
+        MessageResponse(message=EMAIL_VERIFIED_MESSAGE).model_dump(),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@auth_router.post(
+    "/resend-verification",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=MessageResponse,
+    dependencies=[
+        Depends(ip_rate_limit("resend-verification", "rate_limit_resend_verification_per_ip"))
+    ],
+)
+async def resend_verification(
+    body: ResendVerificationRequest, db: DbSession, background: BackgroundTasks
+) -> MessageResponse:
+    """Unauthenticated (blocked users have no session). Same answer for every email."""
+    settings = get_settings()
+    get_rate_limiter().hit(
+        f"resend-verification:email:{body.email}",
+        limit=settings.rate_limit_resend_verification_per_email,
+        window_seconds=settings.rate_limit_window_seconds,
+    )
+    message = await service.resend_verification(db, email=body.email)
+    _queue_email(background, message)
+    return MessageResponse(message=RESEND_VERIFICATION_MESSAGE)
 
 
 @auth_router.post(

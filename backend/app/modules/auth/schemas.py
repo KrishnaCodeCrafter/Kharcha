@@ -44,6 +44,15 @@ class MessageResponse(BaseModel):
     message: str
 
 
+class VerifyEmailRequest(BaseModel):
+    # Real tokens are 43 chars; the cap only stops absurd inputs reaching the hash/lookup.
+    token: str = Field(min_length=1, max_length=256)
+
+
+class ResendVerificationRequest(BaseModel):
+    email: Email
+
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"  # noqa: S105 - OAuth token type label, not a secret

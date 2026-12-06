@@ -64,6 +64,15 @@ class Settings(BaseSettings):
     rate_limit_login_per_email: int = Field(default=10, ge=1)
     rate_limit_register_per_ip: int = Field(default=10, ge=1)
     rate_limit_refresh_per_ip: int = Field(default=60, ge=1)
+    rate_limit_verify_email_per_ip: int = Field(default=20, ge=1)
+    # Resend sends mail, so it is much tighter than the endpoints above. The per-email limit
+    # also stops someone mail-bombing a victim from many IPs; it applies to unknown emails
+    # too, so hitting it reveals nothing about whether an account exists.
+    rate_limit_resend_verification_per_ip: int = Field(default=10, ge=1)
+    rate_limit_resend_verification_per_email: int = Field(default=3, ge=1)
+
+    # ---- Emailed one-time tokens (Task 5) -----------------------------------------
+    email_verification_ttl_hours: int = Field(default=24, ge=1)
 
     # ---- Email (Task 5) -----------------------------------------------------------
     # None = "memory" when ENVIRONMENT=test, otherwise "smtp" (Mailpit in development).

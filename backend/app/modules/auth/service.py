@@ -3,7 +3,10 @@
 Security properties implemented here:
 
 * Registration never reveals whether an email exists (the password is hashed either way so
-  timing matches, and the caller returns one generic response).
+  timing matches, and the caller returns one generic response). New addresses are emailed a
+  verification link; existing ones get an "already have an account" notice.
+* Verification and reset-style tokens are random, single-use, expire, and only their
+  SHA-256 digest is stored. The raw value exists only in the email.
 * Login returns one error for unknown email, wrong password, locked, and disabled accounts,
   and spends an Argon2 verification in every branch.
 * Unverified accounts never hold a session: login with the right password raises
@@ -15,17 +18,20 @@ Security properties implemented here:
 * Only SHA-256 digests of refresh tokens are stored.
 """
 
+import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from ipaddress import IPv4Address, IPv6Address
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import audit
 from app.core.config import get_settings
+from app.core.email import EmailMessage, build_frontend_link
+from app.core.email_render import EmailTemplate, render_email
 from app.core.security import (
     burn_password_check,
     create_access_token,
@@ -36,13 +42,26 @@ from app.core.security import (
     verify_password_async,
 )
 from app.db.base import utcnow as now_utc
-from app.modules.auth.models import User, UserPreference, UserSession, UserStatus
+from app.modules.auth.models import (
+    EmailVerificationToken,
+    User,
+    UserPreference,
+    UserSession,
+    UserStatus,
+)
 
 type IPAddress = IPv4Address | IPv6Address
 
 
 class AuthError(Exception):
     """Authentication failed. The message is always generic and safe to show."""
+
+
+class VerificationTokenError(Exception):
+    """The emailed token is unknown, expired, already used, or its account is unusable.
+
+    One exception for every cause, so the response cannot be used to probe which it was.
+    """
 
 
 class EmailNotVerifiedError(Exception):
@@ -77,27 +96,120 @@ async def get_user_by_email(db: AsyncSession, email: str) -> User | None:
     return result.scalar_one_or_none()
 
 
+# ---- Email verification --------------------------------------------------------------
+
+
+def _hours(count: int) -> str:
+    return "1 hour" if count == 1 else f"{count} hours"
+
+
+async def _issue_verification_email(db: AsyncSession, user: User, *, now: datetime) -> EmailMessage:
+    """Create a fresh verification token (flushed, not committed) and build the email.
+
+    Earlier unused tokens are deleted first, so only the newest link ever works. The raw
+    token exists only inside the returned message; the database gets its SHA-256 digest.
+    """
+    ttl_hours = get_settings().email_verification_ttl_hours
+    await db.execute(
+        delete(EmailVerificationToken).where(
+            EmailVerificationToken.user_id == user.id,
+            EmailVerificationToken.used_at.is_(None),
+        )
+    )
+    raw = secrets.token_urlsafe(32)
+    db.add(
+        EmailVerificationToken(
+            user_id=user.id,
+            token_hash=hash_token(raw),
+            expires_at=now + timedelta(hours=ttl_hours),
+        )
+    )
+    await db.flush()
+    return render_email(
+        EmailTemplate.VERIFY_EMAIL,
+        to=user.email,
+        link=build_frontend_link("/auth/verify-email", {"token": raw}),
+        expires_in=_hours(ttl_hours),
+    )
+
+
+async def verify_email(db: AsyncSession, *, token: str) -> None:
+    """Consume a verification token and mark the email verified. No session is created."""
+    now = now_utc()
+    result = await db.execute(
+        select(EmailVerificationToken)
+        .where(EmailVerificationToken.token_hash == hash_token(token))
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    row = result.scalar_one_or_none()
+    if row is None:
+        audit.emit("email_verify_failed", reason="unknown_token")
+        raise VerificationTokenError
+    if row.used_at is not None:
+        audit.emit("email_verify_failed", user_id=str(row.user_id), reason="already_used")
+        raise VerificationTokenError
+    if row.expires_at <= now:
+        audit.emit("email_verify_failed", user_id=str(row.user_id), reason="expired")
+        raise VerificationTokenError
+    user = await db.get(User, row.user_id)
+    if user is None or not _is_usable(user):
+        audit.emit("email_verify_failed", user_id=str(row.user_id), reason="user_unusable")
+        raise VerificationTokenError
+
+    row.used_at = now
+    if not user.is_email_verified:
+        user.is_email_verified = True
+        user.email_verified_at = now
+    await db.commit()
+    audit.emit("email_verified", user_id=str(user.id))
+
+
+async def resend_verification(db: AsyncSession, *, email: str) -> EmailMessage | None:
+    """Issue a new link for an unverified account; ``None`` (send nothing) otherwise.
+
+    The caller answers identically whether or not a message comes back, so the response
+    never reveals whether the email is registered or already verified.
+    """
+    user = await get_user_by_email(db, email)
+    if user is None or user.is_email_verified or not _is_usable(user):
+        audit.emit("verification_resend_skipped")
+        return None
+    message = await _issue_verification_email(db, user, now=now_utc())
+    await db.commit()
+    audit.emit("verification_resent", user_id=str(user.id))
+    return message
+
+
 # ---- Registration --------------------------------------------------------------------
 
 
-async def register(db: AsyncSession, *, email: str, password: str) -> None:
-    """Create a user and default preferences. Silent no-op if the email is taken."""
+async def register(db: AsyncSession, *, email: str, password: str) -> EmailMessage | None:
+    """Create a user and default preferences; return the email the caller must send.
+
+    A new address gets a verification link. An address that is already registered gets an
+    "you already have an account" notice instead, so the HTTP response stays identical for
+    both. Returns ``None`` only when we lost a race with a concurrent registration.
+    """
     password_hash = await hash_password_async(password)  # always hash: uniform timing
-    if await get_user_by_email(db, email) is not None:
+    existing = await get_user_by_email(db, email)
+    if existing is not None:
         audit.emit("register_duplicate_email")
-        return
+        return render_email(EmailTemplate.ALREADY_REGISTERED, to=existing.email)
     user = User(email=email, password_hash=password_hash)
     db.add(user)
     try:
         await db.flush()
         db.add(UserPreference(user_id=user.id))
+        message = await _issue_verification_email(db, user, now=now_utc())
         await db.commit()
     except IntegrityError:
         # Lost a race with a concurrent registration of the same email.
         await db.rollback()
         audit.emit("register_duplicate_email")
-        return
+        return None
     audit.emit("register_success", user_id=str(user.id))
+    return message
 
 
 # ---- Sessions ------------------------------------------------------------------------
